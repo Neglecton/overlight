@@ -28,6 +28,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 
 /** 管理操作由虚拟线程串行提交。只有准备成功的监听器和路由才会进入运行快照。 */
@@ -36,6 +37,10 @@ public final class ProxyManager implements AutoCloseable, CertificateHooks {
     private static final Set<String> FIELDS = Set.of("id", "name", "protocol", "bind", "port", "domain", "path",
             "target", "certId", "enabled", "timeout", "action", "redirectStatus", "redirectKeepPath");
     private static final List<String> TARGET_KIND = List.of("action", "redirectStatus", "redirectKeepPath");
+    // 监听关闭后，端口可能还要过几毫秒才真正释放。
+    private static final long PORT_RETRY_NANOS = TimeUnit.MILLISECONDS.toNanos(5);
+    private static final long PORT_LIMIT_NANOS = TimeUnit.MILLISECONDS.toNanos(1000);
+    private static final long RELEASED_KEEP_NANOS = TimeUnit.SECONDS.toNanos(10);
     private final Vertx vertx;
     private final Store store;
     private final Consumer<String> log;
@@ -44,11 +49,13 @@ public final class ProxyManager implements AutoCloseable, CertificateHooks {
     private final Map<String, JsonObject> entries = new LinkedHashMap<>();
     private final Map<Binding, WebListener> websites = new HashMap<>();
     private final Map<Binding, CompletableFuture<Void>> draining = new ConcurrentHashMap<>();
+    private final Map<Binding, Long> released = new HashMap<>();
     private final Map<Binding, PortForwarder> ports = new HashMap<>();
     private Map<String, Rule> active = new LinkedHashMap<>();
     private Map<String, Certificate> certificates = Map.of();
     private Map<Challenge, String> challenges = Map.of();
     private boolean closed;
+    private Consumer<Binding> portProbe = WebListener::checkAvailable;
 
     public ProxyManager(Vertx vertx, Store store, Consumer<String> log) {
         this(vertx, store, log, new Binding("HTTP", "0.0.0.0", 80));
@@ -61,6 +68,11 @@ public final class ProxyManager implements AutoCloseable, CertificateHooks {
         this.store = store;
         this.log = log;
         client = WebListener.client(vertx);
+    }
+
+    // 测试用：替换端口试绑，模拟端口延迟释放或一直被占用。
+    void checkPortsWith(Consumer<Binding> probe) {
+        portProbe = probe;
     }
 
     public synchronized void restore() {
@@ -330,7 +342,8 @@ public final class ProxyManager implements AutoCloseable, CertificateHooks {
             forwards.forEach((binding, rule) -> {
                 PortForwarder forwarder = ports.get(binding);
                 if (forwarder == null) {
-                    if (!binding.udp() && !draining.isEmpty()) checkAvailable(binding);
+                    // 只有本程序刚关闭过同一端口时才需要等它释放，其余情况由转发器打开时自行报错。
+                    if (!binding.udp() && releasing(binding)) checkAvailable(binding);
                     ports.put(binding, PortForwarder.open(vertx, rule.json(), log));
                     undo.push(() -> stop(binding, true));
                 } else {
@@ -361,6 +374,8 @@ public final class ProxyManager implements AutoCloseable, CertificateHooks {
     private void reopen(Binding binding, WebListener.Table table) {
         Rule rule = active.values().stream().filter(item -> binding.equals(item.binding())).findFirst().orElseThrow();
         try {
+            // 旧监听刚让出端口，重新打开前同样要等它释放。
+            if (!binding.udp()) checkAvailable(binding);
             if (binding.web()) {
                 var restored = new WebListener(vertx, binding, table);
                 restored.activate(table);
@@ -380,11 +395,37 @@ public final class ProxyManager implements AutoCloseable, CertificateHooks {
         var pending = draining.entrySet().stream().filter(entry -> binding.overlaps(entry.getKey()))
                 .map(Map.Entry::getValue).toList();
         try {
-            WebListener.checkAvailable(binding);
+            portProbe.accept(binding);
         } catch (IllegalStateException busy) {
-            if (pending.isEmpty()) throw busy;
+            // 被其他程序占用时立即报错，只为本程序刚关闭的监听等待。
+            if (!releasing(binding)) throw busy;
             pending.forEach(CompletableFuture::join);
-            WebListener.checkAvailable(binding);
+            // 关闭完成后端口仍可能晚几毫秒才释放：每次重试之间短暂等待，超过上限才判定为被占用。
+            long deadline = System.nanoTime() + PORT_LIMIT_NANOS;
+            while (true) {
+                try {
+                    portProbe.accept(binding);
+                    return;
+                } catch (IllegalStateException stillBusy) {
+                    if (System.nanoTime() - deadline >= 0) throw stillBusy;
+                }
+                pause(PORT_RETRY_NANOS);
+            }
+        }
+    }
+
+    // 本程序仍在排空或最近关闭过的重叠监听，其端口可能尚未释放。
+    private boolean releasing(Binding binding) {
+        return draining.keySet().stream().anyMatch(binding::overlaps)
+                || released.keySet().stream().anyMatch(binding::overlaps);
+    }
+
+    private static void pause(long nanos) {
+        try {
+            TimeUnit.NANOSECONDS.sleep(nanos);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("等待端口释放时被中断，请稍后重试。");
         }
     }
 
@@ -401,6 +442,10 @@ public final class ProxyManager implements AutoCloseable, CertificateHooks {
         }
         PortForwarder port = ports.remove(binding);
         if (port != null) port.close();
+        if (site == null && port == null) return;
+        long now = System.nanoTime();
+        released.keySet().removeIf(key -> now - released.get(key) > RELEASED_KEEP_NANOS);
+        released.put(binding, now);
     }
 
     private void ensureOpen() {

@@ -219,6 +219,19 @@ class PortForwarderTest {
         }
     }
 
+    @Test void releasesListeningPortBeforeCloseReturns() throws Exception {
+        int port = tcpPort();
+        for (int i = 0; i < 50; i++) {
+            // 不建立连接，只验证 close() 返回后端口已经真正释放，可以在同一端口立即重新监听。
+            var forwarder = open(rule("TCP", port, port));
+            forwarder.close();
+            try (var probe = new ServerSocket()) {
+                probe.setReuseAddress(true);
+                probe.bind(new InetSocketAddress(LOCAL, port));
+            }
+        }
+    }
+
     private static JsonObject rule(String protocol, int port, int targetPort) {
         return new JsonObject().put("id", "test").put("name", "转发测试").put("protocol", protocol)
                 .put("bind", LOCAL.getHostAddress()).put("port", port).put("target", "127.0.0.1:" + targetPort);

@@ -18,6 +18,7 @@ import java.nio.channels.DatagramChannel;
 import java.nio.channels.SelectionKey;
 import java.nio.channels.Selector;
 import java.nio.channels.UnsupportedAddressTypeException;
+import java.time.Duration;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
@@ -128,6 +129,7 @@ public final class PortForwarder implements AutoCloseable {
         private final Set<Tunnel> tunnels = new HashSet<>();
         private final AtomicBoolean sweeping = new AtomicBoolean();
         private ServerSocket server;
+        private Thread acceptor;
         private long timer = -1;
 
         Tcp(Vertx vertx) { this.vertx = vertx; }
@@ -140,7 +142,7 @@ public final class PortForwarder implements AutoCloseable {
             timer = vertx.setPeriodic(SWEEP_MS, ignored -> {
                 if (!closed && sweeping.compareAndSet(false, true)) Thread.startVirtualThread(this::expire);
             });
-            Thread.ofVirtual().name("overlight-tcp").start(this::accept);
+            acceptor = Thread.ofVirtual().name("overlight-tcp").start(this::accept);
         }
 
         private void accept() {
@@ -186,6 +188,15 @@ public final class PortForwarder implements AutoCloseable {
 
         @Override void stop() {
             release(server);
+            // ServerSocket.close() 返回时套接字未必已关闭：有线程阻塞在 accept() 时，端口要等它退出才释放。
+            // 等它退出，调用方随后在同一端口重新监听才不会误判为被占用。
+            if (acceptor != null) {
+                try {
+                    acceptor.join(Duration.ofSeconds(2));
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                }
+            }
             if (timer != -1) vertx.cancelTimer(timer);
             long deadline = System.nanoTime() + DRAIN_NS;
             synchronized (tunnels) {

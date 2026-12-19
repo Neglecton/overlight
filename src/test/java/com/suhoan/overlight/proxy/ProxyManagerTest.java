@@ -719,4 +719,56 @@ class ProxyManagerTest {
         assertEquals(again, manager.list().getFirst());
         assertTrue(get(port, IP, "/").startsWith("HTTP/1.1 302"));
     }
+
+    @Test void waitsForAPortThatIsStillBeingReleasedAfterItsListenerClosed() throws Exception {
+        int origin = backend(r -> r.response().end("ok")).actualPort();
+        int port = freePort();
+        var rule = manager.save(site(port, origin));
+        // 模拟监听关闭后端口晚几毫秒才释放：停用后的前三次试绑报告被占用。
+        AtomicInteger stale = new AtomicInteger();
+        manager.checkPortsWith(binding -> {
+            if (stale.getAndDecrement() > 0) throw new IllegalStateException("模拟端口尚未释放");
+            WebListener.checkAvailable(binding);
+        });
+        stale.set(3);
+        manager.save(rule.copy().put("enabled", false));
+        long started = System.nanoTime();
+        var enabled = manager.save(rule);
+        assertTrue(enabled.getBoolean("running"));
+        assertTrue(stale.get() < 0);
+        assertTrue(System.nanoTime() - started >= TimeUnit.MILLISECONDS.toNanos(10), "应等待端口释放后才重新监听");
+        assertTrue(get(port, IP, "/").endsWith("ok"));
+    }
+
+    @Test void givesUpWhenThePortStaysBusyAfterReleaseAndKeepsTheRuleDisabled() throws Exception {
+        int origin = backend(r -> r.response().end("ok")).actualPort();
+        int port = freePort();
+        var rule = manager.save(site(port, origin));
+        manager.save(rule.copy().put("enabled", false));
+        manager.checkPortsWith(binding -> { throw new IllegalStateException("模拟端口被占用"); });
+        long started = System.nanoTime();
+        var failure = assertThrows(IllegalStateException.class, () -> manager.save(rule));
+        long millis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
+        assertEquals("模拟端口被占用", failure.getMessage());
+        assertTrue(millis >= 900 && millis < 5000, () -> "等待了 " + millis + " 毫秒");
+        var saved = manager.list().getFirst();
+        assertFalse(saved.getBoolean("running"));
+        assertEquals("", saved.getString("error"));
+        // 失败后不留下监听，端口仍可由其他程序使用。
+        try (var probe = new ServerSocket(port, 1, InetAddress.ofLiteral(IP))) {
+            assertEquals(port, probe.getLocalPort());
+        }
+    }
+
+    @Test void reportsAPortHeldByAnotherProgramWithoutWaiting() throws Exception {
+        int origin = backend(r -> r.response().end("ok")).actualPort();
+        int port = freePort();
+        try (var occupied = new ServerSocket(port, 1, InetAddress.ofLiteral(IP))) {
+            long started = System.nanoTime();
+            var failure = assertThrows(IllegalStateException.class, () -> manager.save(site(port, origin)));
+            assertTrue(failure.getMessage().contains("无法监听端口 " + port), failure::getMessage);
+            assertTrue(System.nanoTime() - started < TimeUnit.SECONDS.toNanos(1), "被其他程序占用时不应等待");
+        }
+        assertTrue(manager.list().isEmpty());
+    }
 }
