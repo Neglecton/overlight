@@ -16,11 +16,13 @@ java -jar overlight.jar
 
 用 `java -jar overlight.jar -h` 查看帮助。需要从源码打包时见[从源码构建](#从源码构建)，需要随系统启动时见 [Linux 系统服务](#linux-系统服务)。
 
-管理页默认使用本机 HTTP。远程管理建议保持回环监听，通过 SSH 隧道访问，例如 `ssh -L 8088:127.0.0.1:8088 user@server`。如确实需要在可信网络开放管理页，可在后台设置改成 `0.0.0.0` 并重启。管理页仅接受本机地址、localhost 或该网卡 IP 作为访问主机。**管理页使用明文 HTTP，请勿把它暴露到公网。** 密码、证书和令牌都需要受保护的传输环境。
+直接运行 JAR 时，管理页默认只监听本机。远程管理建议保留回环监听，通过 SSH 隧道访问，例如 `ssh -L 8088:127.0.0.1:8088 user@server`。**管理页使用明文 HTTP，请勿把它暴露到公网。** 密码、证书和令牌都需要受保护的传输环境。
+
+在可信网络中，可将“后台设置”中的管理地址改成 `0.0.0.0` 并重启，然后用服务器 IP 和端口访问。`0.0.0.0` 表示监听全部网卡，浏览器应填写实际 IP。若要使用域名，先通过 IP 登录，在“后台设置”添加自己控制的完整域名，例如 `admin.example.org`，再配置对应的 DNS 记录。域名列表最多 32 项，不含协议、端口或通配符，保存后立即生效。清空列表后仍可通过 IP 访问。允许的域名只控制请求的目标主机名，请另用防火墙或安全组限制客户端来源。
 
 ## Docker 部署
 
-镜像面向 Linux x86-64。可从 GHCR 拉取 `ghcr.io/neglecton/overlight:latest`，或从华为云 SWR 拉取 `swr.cn-east-3.myhuaweicloud.com/suhoan/overlight:latest`。省略标签时，Docker 默认使用 `:latest`。生产部署建议固定版本，如下例中的 `:1.0.0`。若镜像仓库限制下载，先用有读取权限的账号登录对应仓库。
+镜像面向 Linux x86-64。可从 GHCR 拉取 `ghcr.io/neglecton/overlight:latest`，或从华为云 SWR 拉取 `swr.cn-east-3.myhuaweicloud.com/suhoan/overlight:latest`。省略标签时，Docker 默认使用 `:latest`。生产部署建议固定版本，如下例中的 `:1.0.1`。若镜像仓库限制下载，先用有读取权限的账号登录对应仓库。
 
 在 Docker 主机执行下列命令。示例只允许从宿主机回环地址访问管理页，将网站端口 80、443 映射到容器，并将数据保存到名为 `overlight-data` 的卷。
 
@@ -28,15 +30,18 @@ java -jar overlight.jar
 docker run -d --name overlight --restart unless-stopped --stop-timeout 20 \
   -p 127.0.0.1:8088:8088 -p 80:80 -p 443:443 \
   -v overlight-data:/var/lib/overlight \
-  ghcr.io/neglecton/overlight:1.0.0
+  ghcr.io/neglecton/overlight:1.0.1
 docker logs --tail 20 overlight
 ```
 
 打开 [本机管理页](http://127.0.0.1:8088/)，使用日志中的一次性初始化码设置管理员密码。请勿公开日志。远程部署可用上面的 SSH 隧道。容器内管理服务监听 `0.0.0.0:8088`，同一容器网络中的其他服务也可能访问管理页，请仅与可信服务共享网络。要换宿主机管理端口，可把映射改为 `127.0.0.1:18088:8088`，浏览器相应访问 `http://127.0.0.1:18088/`。
 
+- **通过宿主机 IP 访问**。容器默认传入 `--host 0.0.0.0 --port 8088`，优先于后台保存的值。需要在可信网络管理时，可将示例中的 `-p 127.0.0.1:8088:8088` 换成 `-p 192.168.1.10:8088:8088`，把示例 IP 换成宿主机的内网地址。`-p 8088:8088` 默认发布到全部网卡，务必先限制来源。后台设置分别显示浏览器使用的网址和容器内的监听地址。
 - **代理端口**。只映射实际需要的端口。HTTP 验证需要公网 TCP 80 连到容器的 80。自定义转发可在镜像名之前加 `-p 9000:9000/tcp` 或 `-p 9001:9001/udp`，在管理页把对应规则的监听地址设为 `0.0.0.0`。新增映射需要停机后用原数据卷重建容器。
 - **目标服务**。容器中的 `127.0.0.1` 指向容器自身。其他容器可以接入同一个自定义 Docker 网络，再用服务名和容器端口作为目标，例如 `http://app:3000`。
-- **停机和升级**。用 `docker stop overlight` 停机，用 `docker start overlight` 恢复。即使使用 `:latest`，运行中的容器也不会自动升级。升级时先用 `docker pull` 拉取目标镜像，再停机并备份整个卷，用 `docker rm overlight` 移除旧容器，最后用新镜像和原卷重建容器。容器以 UID/GID `10001:10001` 运行，使用宿主机目录挂载时需允许该身份读写。容器内使用 `--no-watch`，由 Docker 负责重启。
+- **数据目录**。也可用 `-v /srv/overlight-data:/var/lib/overlight` 挂载宿主机上的专用可写目录。请使用空目录或已有的 Overlight 数据目录，避免与其他程序共享。自 1.0.1 起，默认入口先以 root 检查挂载，可自动处理 Docker 新建的 root 属主目录。它按需调整目录（`0700`）及已有的 `master.key`、`overlight.mv.db`（`0600`），不递归修改其他文件。随后切换到 `10001:10001` 运行 Java。密钥和数据库须为普通文件，不能是符号链接或硬链接。
+- **受限环境**。若日志提示权限不足，先确认挂载可读写。若文件系统不允许容器修改属主，或要求从启动起就使用非 root 用户，请在宿主机预先为目录及上述文件设置容器内可见的属主 `10001:10001` 和对应权限，再在镜像名前加 `--user 10001:10001 --cap-drop ALL`。请勿把目录设为所有人可读写。
+- **停机和升级**。用 `docker stop overlight` 停机，用 `docker start overlight` 恢复。即使使用 `:latest`，运行中的容器也不会自动升级。先用 `docker pull` 拉取目标镜像，再停机并备份整个数据目录，保留配对的 `master.key` 和 `overlight.mv.db`。用 `docker rm overlight` 移除旧容器，最后用新镜像和原挂载重建容器。容器内使用 `--no-watch`，由 Docker 负责重启。
 
 ## 先试一个本机网站
 
@@ -138,7 +143,7 @@ java -jar target/overlight.jar
 
 ## 自动发布
 
-[GitHub Actions](.github/workflows/release.yml) 在 `main` 收到提交时运行完整 Maven 测试、构建镜像并检查容器内的管理页。要发布正式版本，先更新 `pom.xml` 的项目版本，等 `main` 上的检查通过，再推送与该提交对应的 `v主版本.次版本.修订号` 标签。例如 `v1.0.0` 对应项目版本和镜像标签 `1.0.0`。
+[GitHub Actions](.github/workflows/release.yml) 在 `main` 收到提交时运行完整 Maven 测试、构建镜像并检查容器内的管理页。要发布正式版本，先更新 `pom.xml` 的项目版本，等 `main` 上的检查通过，再推送与该提交对应的 `v主版本.次版本.修订号` 标签。例如 `v1.0.1` 对应项目版本和镜像标签 `1.0.1`。
 
 标签触发的构建使用同一份 `target/overlight.jar` 生成 GitHub Release 附件与 Docker 镜像。正式发布成功后，工作流会从已发布的稳定版中选取版本号最高的一个，将 GHCR 和 SWR 的 `:latest` 指向该版本。若两个仓库中该版本的镜像清单摘要不同，工作流会在更新 `:latest` 前停止并报错。
 

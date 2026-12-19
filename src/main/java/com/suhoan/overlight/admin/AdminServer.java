@@ -11,6 +11,7 @@ import com.suhoan.overlight.store.Store;
 
 import java.io.IOException;
 import java.net.BindException;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.time.Clock;
 import java.util.Locale;
@@ -18,6 +19,7 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Semaphore;
+import java.util.regex.Pattern;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
 
@@ -36,10 +38,16 @@ public final class AdminServer implements AutoCloseable {
     private final Events events;
     private final HttpServer server;
     private final String cookie;
-    private final String url;
+    private final boolean networkAccess;
+    private final boolean hostOverride;
+    private final boolean portOverride;
     private volatile Settings settings;
 
-    public AdminServer(Store store, Settings settings, String host, int port, Events events) throws IOException {
+    public AdminServer(Store store, Settings settings, String cliHost, Integer cliPort, Events events) throws IOException {
+        hostOverride = cliHost != null;
+        portOverride = cliPort != null;
+        String host = hostOverride ? cliHost : settings.host();
+        int port = portOverride ? cliPort : settings.port();
         this.store = store;
         this.events = events;
         this.settings = settings;
@@ -55,17 +63,19 @@ public final class AdminServer implements AutoCloseable {
         int actual = server.getAddress().getPort();
         Endpoints.adminPort(actual);
         cookie = "overlight_session_" + actual;
-        url = "http://127.0.0.1:" + actual + "/";
+        networkAccess = server.getAddress().getAddress().isAnyLocalAddress();
     }
 
     public void start(Operations operations) {
         server.createContext("/", request -> handle(request, operations));
         server.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
         server.start();
-        events.accept("管理服务已启动。" + (server.getAddress().getAddress().isAnyLocalAddress() ? "当前允许网络访问，请限制来源。" : "仅允许本机访问。"));
+        events.accept("管理服务已监听 " + listenAddress() + (networkAccess ? "，请限制访问来源。" : "，仅允许本机访问。"));
     }
 
-    public String url() { return url; }
+    public String listenAddress() { return (networkAccess ? "0.0.0.0:" : "127.0.0.1:") + server.getAddress().getPort(); }
+    public boolean networkAccess() { return networkAccess; }
+    public String url() { return "http://127.0.0.1:" + server.getAddress().getPort() + "/"; }
     public String setupCode() { return auth.setupCode(); }
 
     private void handle(HttpExchange request, Operations operations) throws IOException {
@@ -107,17 +117,42 @@ public final class AdminServer implements AutoCloseable {
         }
     }
 
-    private static void checkOrigin(HttpExchange request) {
-        String host = request.getRequestHeaders().getFirst("Host");
-        String origin = request.getRequestHeaders().getFirst("Origin");
-        if (host == null || origin != null && !("http://" + host).equalsIgnoreCase(origin)) {
-            throw new Problem(403, "请直接从本机管理页进行操作。");
+    // Docker 映射后的端口可以不同于监听端口。只解析字面量，不对请求中的名称做 DNS 查询。
+    private static final Pattern AUTHORITY = Pattern.compile("([A-Za-z0-9.-]{1,254}|\\[[0-9a-fA-F:.]{2,45}])(?::([0-9]{1,5}))?");
+
+    private boolean allowedHost(String host) {
+        var match = AUTHORITY.matcher(host);
+        if (!match.matches()) return false;
+        if (match.group(2) != null) {
+            int port = Integer.parseInt(match.group(2));
+            if (port < 1 || port > 65535) return false;
         }
-        // 不解析调用方提供的域名，避免本地管理页被其他站点借助 DNS 重新绑定访问。
-        String name = host.replaceFirst(":\\d+$", "");
-        String local = request.getLocalAddress().getAddress().getHostAddress();
-        if (!name.equalsIgnoreCase("localhost") && !name.equals("127.0.0.1") && !name.equals(local) && !name.equals("[::1]")) {
-            throw new Problem(403, "请使用本机地址或当前网卡的 IP 地址访问管理页。");
+        String name = match.group(1).toLowerCase(Locale.ROOT);
+        if (name.equals("localhost") || name.equals("127.0.0.1") || name.equals("[::1]")) return true;
+        if (!networkAccess) return false;
+        String domain = name.endsWith(".") ? name.substring(0, name.length() - 1) : name;
+        if (settings.allowedDomains().contains(domain)) return true;
+        try {
+            if (name.startsWith("[")) {
+                if (!name.contains(":")) return false;
+                InetAddress.ofLiteral(name.substring(1, name.length() - 1));
+                return true;
+            }
+            return InetAddress.ofLiteral(name).getHostAddress().equals(name);
+        } catch (IllegalArgumentException invalid) {
+            return false;
+        }
+    }
+
+    private void checkOrigin(HttpExchange request) {
+        var headers = request.getRequestHeaders();
+        String host = headers.getFirst("Host");
+        if (host == null || headers.get("Host").size() != 1 || !allowedHost(host)) {
+            throw new Problem(403, networkAccess ? "请使用服务器 IP 或在后台设置中允许的管理域名访问。" : "请使用本机地址访问管理页。");
+        }
+        String origin = headers.getFirst("Origin");
+        if (origin != null && (headers.get("Origin").size() != 1 || !("http://" + host).equalsIgnoreCase(origin))) {
+            throw new Problem(403, "请直接从管理页进行操作。");
         }
         if ("cross-site".equals(request.getRequestHeaders().getFirst("Sec-Fetch-Site"))
                 && request.getRequestURI().getPath().startsWith("/api/")) {
@@ -134,7 +169,9 @@ public final class AdminServer implements AutoCloseable {
             auth.session(token, settings.sessionMinutes(), true, false, proof);
             if (!path.equals("/api/state")) throw new Problem(404, "未知管理接口。");
             return operations.state().put("settings", settings.json()).put("events", new JsonArray(events.recent()))
-                    .put("startedAt", startedAt).put("adminUrl", url).put("version", Main.version());
+                    .put("startedAt", startedAt).put("version", Main.version())
+                    .put("adminUrl", "http://" + request.getRequestHeaders().getFirst("Host") + "/")
+                    .put("adminListen", listenAddress()).put("hostOverride", hostOverride).put("portOverride", portOverride);
         }
         if (!request.getRequestMethod().equals("POST")) throw new Problem(405, "此操作需要 POST 请求。");
         boolean login = path.equals("/api/setup") || path.equals("/api/login");
@@ -166,7 +203,7 @@ public final class AdminServer implements AutoCloseable {
                     setCookie(request, "");
                     events.accept("管理员密码已更改，原有会话已全部退出。");
                 }
-                case "/api/settings" -> saveSettings(Settings.parse(input));
+                case "/api/settings" -> saveSettings(input);
                 default -> operations.execute(path, input);
             }
             return new JsonObject().put("ok", true);
@@ -175,10 +212,12 @@ public final class AdminServer implements AutoCloseable {
         }
     }
 
-    private synchronized void saveSettings(Settings next) {
+    private synchronized void saveSettings(JsonObject input) {
+        Settings next = Settings.parse(input, settings.allowedDomains());
+        boolean changed = !settings.host().equals(next.host()) || settings.port() != next.port();
         store.put("admin", "settings", next.json());
         settings = next;
-        events.accept("管理设置已保存，地址与端口将在下次启动时生效。");
+        events.accept(changed ? "管理设置已保存，监听地址与端口将在下次启动时生效，启动参数优先。" : "管理设置已保存。");
     }
 
     private String readCookie(HttpExchange request) {

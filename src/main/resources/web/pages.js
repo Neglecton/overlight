@@ -1,5 +1,6 @@
 import {endSession, post, refresh, state} from './api.js';
-import {$, badge, button, busy, checkPassword, confirmAction, el, empty, filters, formatTime, icon, link, listRenderer, setupPasswords, template, toast} from './ui.js';
+import {$, badge, button, busy, checkPassword, confirmAction, el, empty, filters, formatTime, icon, invalid, link, listRenderer, setupPasswords, template, toast, valid} from './ui.js';
+import {adminDomain, domainList} from './validation.js';
 import {chooseRule, editRule, ruleAddress, ruleProblem, ruleStatus} from './rules.js';
 import {certificateProblem} from './certificates.js';
 
@@ -137,24 +138,40 @@ export function settingsPage(page, action, info) {
   const settings = $('#settings-form');
   const password = $('#password-form');
   setupPasswords(password);
-  const {host, port, sessionMinutes} = settings.elements;
-  const warn = () => { $('#exposure', settings).hidden = host.value !== '0.0.0.0'; };
-  let dirty = false;
+  const {host, port, allowedDomains, sessionMinutes} = settings.elements;
+  let dirty = false, network = false;
+  const warn = () => { $('#exposure', settings).hidden = !network && host.value !== '0.0.0.0'; };
   settings.addEventListener('input', () => { dirty = true; warn(); });
   settings.addEventListener('submit', async event => {
     event.preventDefault();
-    const data = {host: host.value, port: port.valueAsNumber, sessionMinutes: sessionMinutes.valueAsNumber};
+    if (!valid(settings)) return;
+    const domains = [...new Set(domainList(allowedDomains.value).map(adminDomain))];
+    if (domains.length > 32) return invalid(allowedDomains, '最多允许 32 个管理域名。');
+    if (domains.includes('')) {
+      return invalid(allowedDomains, '请填写完整域名，如 admin.example.com。不能使用通配符、IP、localhost、协议、端口或路径。');
+    }
+    const current = location.hostname.replace(/\.$/, '');
+    if (state.settings.allowedDomains.includes(current) && !domains.includes(current)) {
+      return invalid(allowedDomains, '移除当前访问的域名会立即断开连接。请先用 IP 地址或其他已允许的域名登录后台，再移除此域名。');
+    }
+    const data = {
+      host: state.hostOverride ? state.settings.host : host.value,
+      port: state.portOverride ? state.settings.port : port.valueAsNumber,
+      allowedDomains: domains, sessionMinutes: sessionMinutes.valueAsNumber
+    };
     const addressChanged = data.host !== state.settings.host || data.port !== state.settings.port;
     if (addressChanged) {
-      const publicBind = data.host === '0.0.0.0';
-      const destination = publicBind ? `所有网卡上的 ${data.port} 端口。请用本机或局域网 IP 访问，并用防火墙阻止公网连接。` : `127.0.0.1:${data.port}，仅本机可以访问。`;
-      const confirmed = await confirmAction({title: '更改管理地址？', detail: `重启后，管理服务将监听 ${destination}`, label: '确认更改', danger: publicBind});
+      const publicBind = host.value === '0.0.0.0';
+      const scope = publicBind ? '监听全部网卡' : '仅允许本机访问';
+      const nextPort = state.portOverride ? '端口由启动参数指定' : `端口为 ${data.port}`;
+      const detail = `重启后，管理服务将${scope}，${nextPort}。${publicBind ? '请用防火墙阻止公网连接。' : ''}`;
+      const confirmed = await confirmAction({title: '更改管理地址？', detail, label: '确认更改', danger: publicBind});
       if (!confirmed || !settings.isConnected) return;
     }
     busy(settings, event.submitter, async () => {
       await post('settings', data);
       dirty = false;
-      toast(addressChanged ? '设置已保存。重启 Overlight 后，新的管理地址和端口生效。' : '后台设置已保存。');
+      toast(addressChanged ? '白名单已更新，管理地址和端口将在重启 Overlight 后生效。' : '后台设置已保存。');
       await refresh();
     }, $('.note.danger', settings));
   });
@@ -169,11 +186,21 @@ export function settingsPage(page, action, info) {
     }, $('.note.danger', password));
   });
   return () => {
-    $('#admin-url', settings).textContent = state.adminUrl;
-    if (dirty) return;
-    host.value = state.settings.host;
-    port.value = state.settings.port;
-    sessionMinutes.value = state.settings.sessionMinutes;
+    const [listenHost, listenPort] = state.adminListen.split(':');
+    network = listenHost === '0.0.0.0';
+    $('#admin-url', settings).textContent = location.origin || state.adminUrl;
+    $('#admin-listen', settings).textContent = state.adminListen;
+    $('#admin-scope', settings).textContent = network ? '全部网卡，允许网络访问' : '仅本机访问';
+    if (!dirty) {
+      host.disabled = state.hostOverride;
+      port.disabled = state.portOverride;
+      $('#host-override', settings).hidden = !state.hostOverride;
+      $('#port-override', settings).hidden = !state.portOverride;
+      host.value = state.hostOverride ? listenHost : state.settings.host;
+      port.value = state.portOverride ? listenPort : state.settings.port;
+      allowedDomains.value = state.settings.allowedDomains.join('\n');
+      sessionMinutes.value = state.settings.sessionMinutes;
+    }
     warn();
   };
 }

@@ -33,6 +33,16 @@ export function validIp(value) {
   catch { return false; }
 }
 
+export function adminDomain(value) {
+  const name = value.replace(/\.$/, '');
+  if (!validDomain(name, false)) return '';
+  try {
+    // 按浏览器实际发送的 Host 保存国际化域名，排除缩写和十六进制 IP。
+    const host = new URL(`http://${name}`).hostname;
+    return host !== 'localhost' && validDomain(host, false) && !validIp(host) ? host : '';
+  } catch { return ''; }
+}
+
 export function validTarget(target, web) {
   if (web) {
     if (!/^https?:\/\/[^\s/?#@\\]+\/?$/i.test(target)) return false;

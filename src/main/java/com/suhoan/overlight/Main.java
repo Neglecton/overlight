@@ -65,19 +65,22 @@ public final class Main {
         var events = new Events();
         try (Store store = new Store(options.directory())) {
             Settings settings = Settings.load(store);
-            String host = options.host() == null ? settings.host() : options.host();
-            int port = options.port() == null ? settings.port() : options.port();
             Vertx vertx = Vertx.vertx();
             try (ProxyManager proxy = new ProxyManager(vertx, store, events);
                  CertificateService certificates = new CertificateService(store, proxy, events);
-                 AdminServer admin = new AdminServer(store, settings, host, port, events)) {
+                 AdminServer admin = new AdminServer(store, settings, options.host(), options.port(), events)) {
                 certificates.restore();
                 proxy.restore();
                 certificates.start();
                 admin.start(new Management(proxy, certificates, events));
-                System.out.println("Overlight " + version() + "  " + admin.url());
+                System.out.println("Overlight " + version() + "  管理服务监听  " + admin.listenAddress());
                 System.out.println("数据目录  " + options.directory());
-                if (host.equals("0.0.0.0")) System.err.println("管理页正通过 HTTP 监听全部网卡，请限制可信来源。");
+                if (admin.networkAccess()) {
+                    System.out.println("管理页请使用服务器 IP 和对外端口访问，Docker 部署请使用宿主机映射的端口。");
+                    System.err.println("管理页正通过明文 HTTP 监听全部网卡，请仅允许可信设备访问。");
+                } else {
+                    System.out.println("本机管理页  " + admin.url());
+                }
                 if (admin.setupCode() != null) System.out.println("首次设置管理员密码，请输入一次性初始化码  " + admin.setupCode());
                 System.out.println("按 Ctrl+C 正常停止。");
                 if (options.open()) browse(admin.url());

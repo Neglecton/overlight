@@ -1,6 +1,6 @@
 # Overlight 反向代理系统架构与技术选型
 
-本文基于 Overlight 1.0.0 的源码、发布包和本地测试，面向希望理解转发原理、维护代码或评估部署条件的读者。安装和首次配置见[使用说明](../README.md)。
+本文说明 Overlight 1.0.1 的实现，面向希望理解转发原理、维护代码或评估部署条件的读者。性能样本沿用 1.0.0 的本地测试。安装和首次配置见[使用说明](../README.md)。
 
 用户正在从 `https://app.example.org/files/a.zip` 下载文件。管理员把上游从 `127.0.0.1:3000` 切换到 `127.0.0.1:4000`。下载会中断吗？如果规则写入失败，或者工作 JVM 突然退出，下一次请求会去哪里？
 
@@ -85,7 +85,9 @@ flowchart LR
 
 执行 `java -jar overlight.jar` 时，加载器调用 `com.suhoan.overlight.Launcher`。监护进程用同一份 JAR 加 `--no-watch` 启动工作进程。加 `-h` 可查看帮助，无需打开数据库。
 
-发布时，GitHub Actions 核对标签与项目版本，用通过测试的 JAR 构建镜像并检查容器内的管理页。该 JAR 作为 GitHub Release 附件，同一镜像推送到 GHCR 和华为云 SWR。
+Docker 挂载会遮住镜像内预设的目录权限。容器入口默认以 root 检查 `/var/lib/overlight`，只对空目录或能识别的专用数据目录按需调整属主与权限。处理范围限于目录本身、`master.key` 和 `overlight.mv.db`，不递归遍历子目录，拒绝用符号链接或多重硬链接作为数据文件。目录权限为 `0700`，文件为 `0600`。入口通过 `setpriv` 清除附加组、切换到 `10001:10001` 并禁止重新提权，确认可写后用 `exec` 启动 Java。Java 是 PID 1，直接接收停机信号。若已预设好权限，也可直接指定 `--user 10001:10001`。容器通过 `--no-watch` 将重启交给 Docker。
+
+发布时，GitHub Actions 核对标签与项目版本，用通过测试的 JAR 构建镜像，并以 root 所属的空挂载验证权限初始化、Java 实际身份和管理页访问。该 JAR 作为 GitHub Release 附件，同一镜像推送到 GHCR 和华为云 SWR。两个仓库的正式版本清单摘要一致后，`latest` 同步到最高稳定版本。
 
 构建与部署见 [pom.xml](../pom.xml)、[Dockerfile](../Dockerfile)、[.github/workflows/release.yml](../.github/workflows/release.yml) 和 [README.md](../README.md)。
 
@@ -331,7 +333,7 @@ Overlight 只使用嵌入式文件数据库 H2。程序首次启动就能建库�
 
 ## 09 WebUI 与管理权限
 
-管理服务使用 JDK 自带的 `HttpServer` 和每任务一个虚拟线程的执行器。浏览器加载随 JAR 发布的 HTML、CSS、SVG 和 JavaScript 模块。管理页默认使用回环地址上的 HTTP，业务网站启用 HTTPS 不会改变管理连接的加密状态。远程管理宜通过 SSH 隧道访问回环端口。
+管理服务使用 JDK 自带的 `HttpServer` 和每任务一个虚拟线程的执行器。浏览器加载随 JAR 发布的 HTML、CSS、SVG 和 JavaScript 模块。直接运行 JAR 时管理页默认监听回环地址，Docker 镜像默认监听容器内全部网卡。管理页使用明文 HTTP，业务网站启用 HTTPS 不会改变管理连接的加密状态。远程管理宜通过 SSH 隧道访问回环端口。
 
 ### 从向导提交到界面刷新
 
@@ -353,6 +355,8 @@ Overlight 只使用嵌入式文件数据库 H2。程序首次启动就能建库�
 Cookie 的作用范围不按端口隔离。假设管理页和业务网站使用同一主机，浏览器访问业务网站的 `/api/` 时，可能附带管理 Cookie。代理会过滤名称以 `overlight_session_` 开头的 Cookie，保留普通应用 Cookie。该前缀应留给管理服务使用。
 
 登录后浏览器还会得到一个独立随机值，保存在按来源和标签页隔离的 `sessionStorage` 中。读取受保护状态和执行写操作时，必须同时发送会话 Cookie 和 `X-CSRF-Token`。只带 Cookie 查询会话接口也取不到校验值。服务端还检查 Host、Origin 和跨站请求标记。
+
+监听地址决定谁能建立连接，`Host` 指明浏览器访问的目标。Docker 端口映射会使浏览器使用的宿主机 IP 和端口与容器内的监听值不同。管理服务从实际绑定的套接字判断是否监听全部网卡，仅在该模式下额外接受 IP 字面量和明确允许的域名。域名按 IDN 转换后的 ASCII 名精确匹配，不对请求中的名称发起 DNS 查询，也不依赖转发头。收到 `Origin` 时仍须与请求的 HTTP 来源一致。域名列表保存在 H2 原有的管理设置记录中，旧记录按空列表加载，更新时即刻生效。
 
 首次设置需要控制台显示的一次性初始化码。管理员密码使用 PBKDF2-HMAC-SHA256，配合 16 字节随机盐、60 万次迭代和 256 位输出。盐让相同密码的校验值各异，迭代提高每次猜测的计算成本。每分钟单个来源最多累计 6 次失败，全局上限为 40 次。
 
@@ -396,7 +400,7 @@ flowchart LR
 
 ## 11 测试结果能说明什么
 
-执行 `mvn clean verify -Doverlight.rounds=2048`，61 项测试全部通过，无失败、错误或跳过。Surefire 运行了表中的 55 项测试，另有 [SystemdServiceTest](../src/test/java/com/suhoan/overlight/SystemdServiceTest.java) 的 4 项测试在临时目录模拟服务安装、卸载与失败处理。Failsafe 在打包后用 2 项测试验证命令行和单包运行。
+在 1.0.1 上执行 `mvn clean verify -Doverlight.rounds=2048`，64 项测试全部通过，无失败、错误或跳过。Surefire 运行了表中的 58 项测试，另有 [SystemdServiceTest](../src/test/java/com/suhoan/overlight/SystemdServiceTest.java) 的 4 项测试在临时目录模拟服务安装、卸载与失败处理。Failsafe 在打包后用 2 项测试验证命令行和单包运行。
 
 | 测试套件 | 项数 | 代表性验证 |
 | --- | --- | --- |
@@ -404,10 +408,12 @@ flowchart LR
 | [PortForwarderTest](../src/test/java/com/suhoan/overlight/proxy/PortForwarderTest.java) | 8 | TCP 半关闭、双向数据、UDP 客户端隔离与旧映射清理。 |
 | [CertificateServiceTest](../src/test/java/com/suhoan/overlight/cert/CertificateServiceTest.java) | 11 | 证书导入、订单恢复、退避、任务取消和旧证书保护。 |
 | [DnsProviderTest](../src/test/java/com/suhoan/overlight/cert/dns/DnsProviderTest.java) 与 [SignedRequestsTest](../src/test/java/com/suhoan/overlight/cert/dns/SignedRequestsTest.java) | 17 | 三家服务商的模拟请求、固定签名样本、记录隔离与清理。 |
-| [AdminServerTest](../src/test/java/com/suhoan/overlight/admin/AdminServerTest.java) 与 [StoreTest](../src/test/java/com/suhoan/overlight/StoreTest.java) | 4 | 初始化、会话、限流、加密存储与主密钥遗失保护。 |
+| [AdminServerTest](../src/test/java/com/suhoan/overlight/admin/AdminServerTest.java) 与 [StoreTest](../src/test/java/com/suhoan/overlight/StoreTest.java) | 7 | 初始化、会话、映射端口、域名变更、旧配置兼容、加密存储与主密钥遗失保护。 |
 | [LoadTest](../src/test/java/com/suhoan/overlight/LoadTest.java) 与 [RecoveryTest](../src/test/java/com/suhoan/overlight/RecoveryTest.java) | 2 | 回环并发传输、工作进程异常退出后恢复。 |
 
-*表 9　两个 DNS 套件分别为 15 项和 2 项，管理与存储各 2 项，负载与恢复各 1 项。*
+*表 9　两个 DNS 套件分别为 15 项和 2 项，管理与存储分别为 5 项和 2 项，负载与恢复各 1 项。*
+
+以下吞吐量、延迟和恢复时间取自 1.0.0 的本地实测，供复现实验时参考。
 
 ### 1 GiB 回环传输怎样测得
 

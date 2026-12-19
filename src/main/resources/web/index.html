@@ -273,11 +273,12 @@
 
   <template id="settings-fields">
     <div class="settings-grid">
-      <form id="settings-form" class="panel stack settings-panel" method="post">
+      <form id="settings-form" class="panel stack settings-panel" method="post" novalidate>
         <h2><svg aria-hidden="true"><use href="./icons.svg#server"/></svg>管理服务</h2>
         <div class="field">
-          <span class="label">当前管理网址</span>
+          <span class="label">当前访问网址</span>
           <code id="admin-url"></code>
+          <small>实际监听 <code id="admin-listen"></code> · <span id="admin-scope"></span></small>
         </div>
         <div class="columns entrance">
           <div class="field">
@@ -286,14 +287,21 @@
               <option value="127.0.0.1">127.0.0.1（仅本机）</option>
               <option value="0.0.0.0">0.0.0.0（全部网卡，高级）</option>
             </select>
+            <small id="host-override" hidden>由启动参数指定</small>
           </div>
           <div class="field">
             <label for="admin-port">管理端口</label>
             <input name="port" id="admin-port" type="number" min="1" max="65535" required inputmode="numeric">
+            <small id="port-override" hidden>由启动参数指定</small>
           </div>
         </div>
         <div class="note warn" id="exposure" hidden>全部网卡会允许其他设备连接后台。直接暴露至公网不安全，请限制防火墙来源，仅允许受信任的设备访问。</div>
-        <div class="note">修改管理地址或端口后，需要重启 Overlight 才能生效。请记下新地址，避免无法登录。</div>
+        <div class="note">修改管理地址或端口后需重启 Overlight。Docker 或命令行启动参数优先，已覆盖的项显示实际值，保存时保留原设置。</div>
+        <div class="field">
+          <label for="admin-domains">允许访问后台的域名</label>
+          <textarea id="admin-domains" name="allowedDomains" rows="2" spellcheck="false" placeholder="admin.example.com, panel.example.com" aria-describedby="admin-domains-hint"></textarea>
+          <small id="admin-domains-hint">最多 32 个精确域名，用逗号或空白分隔，留空清除白名单。保存后白名单立即更新，只有实际监听全部网卡时才能通过域名访问。</small>
+        </div>
         <div class="field">
           <label for="session-minutes">会话时长（分钟）</label>
           <input name="sessionMinutes" id="session-minutes" type="number" min="5" max="10080" required inputmode="numeric">

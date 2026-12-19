@@ -68,18 +68,28 @@ jobs:
       - name: 构建 linux/amd64 镜像
         run: docker build --platform linux/amd64 --provenance=false --sbom=false --tag overlight:ci .
 
-      - name: 检查非 root 身份与容器管理页
+      - name: 检查挂载权限、Java 运行身份与管理页访问
         run: |
-          test "$(docker image inspect --format '{{.Os}}/{{.Architecture}} {{.Config.User}}' overlight:ci)" = 'linux/amd64 10001:10001'
+          test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' overlight:ci)" = 'linux/amd64'
           container=$(docker run --detach --rm --log-driver none \
-            --cap-drop ALL --security-opt no-new-privileges \
-            --tmpfs /var/lib/overlight:rw,nosuid,nodev,mode=0700,uid=10001,gid=10001 \
-            --publish 127.0.0.1::8088 overlight:ci)
+            --security-opt no-new-privileges \
+            --tmpfs /var/lib/overlight:rw,nosuid,nodev,mode=0755,uid=0,gid=0 \
+            --publish 127.0.0.1::8088 overlight:ci --host 0.0.0.0)
           trap 'docker rm --force "$container" >/dev/null 2>&1 || true' EXIT
           address=$(docker port "$container" 8088/tcp)
           [[ "$address" =~ ^127\.0\.0\.1:[0-9]+$ ]]
+          page() { curl --silent --noproxy '*' --max-time 2 "$@" "http://$address/"; }
           for attempt in {1..30}; do
-            if curl --fail --silent --noproxy '*' --max-time 2 "http://$address/" | grep -F '<title>Overlight' >/dev/null; then
+            if page --fail | grep -F '<title>Overlight' >/dev/null; then
+              docker exec "$container" grep -qx 'java' /proc/1/comm
+              docker exec "$container" grep -Eq '^Uid:[[:space:]]+10001[[:space:]]+10001[[:space:]]' /proc/1/status
+              docker exec "$container" grep -Eq '^Gid:[[:space:]]+10001[[:space:]]+10001[[:space:]]' /proc/1/status
+              test "$(docker exec "$container" stat -c '%u:%g %a' /var/lib/overlight)" = '10001:10001 700'
+              for file in master.key overlight.mv.db; do
+                test "$(docker exec "$container" stat -c '%u:%g %a' "/var/lib/overlight/$file")" = '10001:10001 600'
+              done
+              page --fail -H 'Host: 192.0.2.10:18088' | grep -F '<title>Overlight' >/dev/null
+              test "$(page -H 'Host: unknown.example:18088' -o /dev/null -w '%{http_code}')" = 403
               exit 0
             fi
             sleep 1

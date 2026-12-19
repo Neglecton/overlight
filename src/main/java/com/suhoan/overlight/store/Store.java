@@ -10,6 +10,7 @@ import java.io.IOException;
 import java.io.InputStreamReader;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
+import java.nio.file.AccessDeniedException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
@@ -58,6 +59,8 @@ public final class Store implements AutoCloseable {
                 connection.close();
                 throw e;
             }
+        } catch (AccessDeniedException e) {
+            throw new IllegalStateException("无法访问数据目录 " + directory + "。请检查目录和已有文件的读写权限，确认挂载可写。", e);
         } catch (IOException | GeneralSecurityException | SQLException e) {
             throw new IllegalStateException("无法打开 H2 数据库。请确认目录可写、未被占用，且 master.key 与数据库来自同一份备份。", e);
         }
