@@ -1,13 +1,14 @@
 name: Verify and release
 
 on:
+  workflow_dispatch:
   push:
     branches: [main]
     tags: ['v[0-9]+.[0-9]+.[0-9]+']
 
 permissions: {}
 concurrency:
-  group: overlight-${{ github.ref }}
+  group: overlight-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: false
 
 defaults:
@@ -21,8 +22,8 @@ env:
 jobs:
   verify:
     if: >-
-      github.repository == 'Neglecton/overlight' && !github.event.deleted &&
-      (github.ref_type == 'branch' || github.event.created)
+      github.repository == 'Neglecton/overlight' && github.event_name == 'push' &&
+      !github.event.deleted && (github.ref_type == 'branch' || github.event.created)
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -132,7 +133,8 @@ jobs:
         with:
           artifact-ids: ${{ needs.verify.outputs.image }}
           path: ${{ runner.temp }}/overlight
-      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+      - &login_ghcr
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -166,12 +168,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - name: 登录前校验 SWR 仓库地址
+      - &check_swr
+        name: 登录前校验 SWR 仓库地址
         env:
           IMAGE: ${{ vars.DOCKER_IMAGE }}
         run: test "$IMAGE" = "$SWR_IMAGE"
       - *download_image
-      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+      - &login_swr
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: swr.cn-east-3.myhuaweicloud.com
           username: ${{ secrets.DOCKER_USERNAME }}
@@ -216,3 +220,55 @@ jobs:
           gh release view "$GITHUB_REF_NAME" --json assets,isDraft,url | jq -er --arg digest "sha256:$hash" '
             select(.isDraft == false and (.assets | length) == 1 and .assets[0].name == "overlight.jar"
               and .assets[0].digest == $digest) | .url'
+
+  latest:
+    needs: release
+    if: >-
+      github.repository == 'Neglecton/overlight' && !cancelled() &&
+      ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+       (github.event_name == 'push' && github.ref_type == 'tag' && needs.release.result == 'success'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    concurrency:
+      group: overlight-latest
+      cancel-in-progress: false
+    steps:
+      - name: 手动同步时区分大小写校验 main 分支
+        if: github.event_name == 'workflow_dispatch'
+        run: test "$GITHUB_REF" = 'refs/heads/main'
+      - *check_swr
+      - *login_ghcr
+      - *login_swr
+      - name: 同步最高正式版本的 latest 并核对清单摘要
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # 进入串行作业后重新选取最高版本，避免重试旧发布时回退 latest。
+          version=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name
+              | select(test("^v(0|[1-9][0-9]*)([.](0|[1-9][0-9]*)){2}$")) | .[1:]' \
+            | sort -V | tail -n 1)
+          if [[ -z "$version" ]]; then
+            printf '::error::没有可同步的正式版本。\n'
+            exit 1
+          fi
+
+          inspect_digest() {
+            docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$1"
+          }
+          digest=$(inspect_digest "$GHCR_IMAGE:$version")
+          swr_digest=$(inspect_digest "$SWR_IMAGE:$version")
+          if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ || "$swr_digest" != "$digest" ]]; then
+            printf '::error::%s 的清单摘要无效或不一致，GHCR %s，SWR %s。\n' "$version" "$digest" "$swr_digest"
+            exit 1
+          fi
+
+          for image in "$GHCR_IMAGE" "$SWR_IMAGE"; do
+            docker buildx imagetools create --prefer-index=false --tag "$image:latest" "$image@$digest"
+            latest=$(inspect_digest "$image:latest")
+            printf '%s:latest 版本 %s 清单摘要 %s\n' "$image" "$version" "$latest"
+            test "$latest" = "$digest"
+          done

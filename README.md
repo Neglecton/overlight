@@ -20,7 +20,7 @@ java -jar overlight.jar
 
 ## Docker 部署
 
-镜像面向 Linux x86-64。可选择 `ghcr.io/neglecton/overlight:1.0.0` 或 `swr.cn-east-3.myhuaweicloud.com/suhoan/overlight:1.0.0`。若镜像仓库限制下载，先用有读取权限的账号登录对应仓库。
+镜像面向 Linux x86-64。可从 GHCR 拉取 `ghcr.io/neglecton/overlight:latest`，或从华为云 SWR 拉取 `swr.cn-east-3.myhuaweicloud.com/suhoan/overlight:latest`。省略标签时，Docker 默认使用 `:latest`。生产部署建议固定版本，如下例中的 `:1.0.0`。若镜像仓库限制下载，先用有读取权限的账号登录对应仓库。
 
 在 Docker 主机执行下列命令。示例只允许从宿主机回环地址访问管理页，将网站端口 80、443 映射到容器，并将数据保存到名为 `overlight-data` 的卷。
 
@@ -36,7 +36,7 @@ docker logs --tail 20 overlight
 
 - **代理端口**。只映射实际需要的端口。HTTP 验证需要公网 TCP 80 连到容器的 80。自定义转发可在镜像名之前加 `-p 9000:9000/tcp` 或 `-p 9001:9001/udp`，在管理页把对应规则的监听地址设为 `0.0.0.0`。新增映射需要停机后用原数据卷重建容器。
 - **目标服务**。容器中的 `127.0.0.1` 指向容器自身。其他容器可以接入同一个自定义 Docker 网络，再用服务名和容器端口作为目标，例如 `http://app:3000`。
-- **停机和升级**。用 `docker stop overlight` 停机，用 `docker start overlight` 恢复。升级时先停机并备份整个卷，再用 `docker rm overlight` 移除旧容器，用新版本镜像和原卷重新创建。容器以 UID/GID `10001:10001` 运行，使用宿主机目录挂载时需允许该身份读写。容器内使用 `--no-watch`，由 Docker 负责重启。
+- **停机和升级**。用 `docker stop overlight` 停机，用 `docker start overlight` 恢复。即使使用 `:latest`，运行中的容器也不会自动升级。升级时先用 `docker pull` 拉取目标镜像，再停机并备份整个卷，用 `docker rm overlight` 移除旧容器，最后用新镜像和原卷重建容器。容器以 UID/GID `10001:10001` 运行，使用宿主机目录挂载时需允许该身份读写。容器内使用 `--no-watch`，由 Docker 负责重启。
 
 ## 先试一个本机网站
 
@@ -140,7 +140,11 @@ java -jar target/overlight.jar
 
 [GitHub Actions](.github/workflows/release.yml) 在 `main` 收到提交时运行完整 Maven 测试、构建镜像并检查容器内的管理页。要发布正式版本，先更新 `pom.xml` 的项目版本，等 `main` 上的检查通过，再推送与该提交对应的 `v主版本.次版本.修订号` 标签。例如 `v1.0.0` 对应项目版本和镜像标签 `1.0.0`。
 
-标签触发的构建使用同一份 `target/overlight.jar` 生成 GitHub Release 附件与 Docker 镜像。发布使用以下仓库配置。
+标签触发的构建使用同一份 `target/overlight.jar` 生成 GitHub Release 附件与 Docker 镜像。正式发布成功后，工作流会从已发布的稳定版中选取版本号最高的一个，将 GHCR 和 SWR 的 `:latest` 指向该版本。若两个仓库中该版本的镜像清单摘要不同，工作流会在更新 `:latest` 前停止并报错。
+
+如需手动同步，在 GitHub Actions 中打开 **Verify and release**，点击 **Run workflow**，选择 `main` 分支运行。此操作只同步两个仓库的 `:latest`，不重新构建镜像，也不更改版本号。
+
+发布使用以下仓库配置。
 
 | 用途 | GitHub Actions 配置 |
 | --- | --- |
