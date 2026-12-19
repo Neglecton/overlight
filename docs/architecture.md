@@ -87,7 +87,7 @@ flowchart LR
 
 Docker 挂载会遮住镜像内预设的目录权限。容器入口默认以 root 检查 `/var/lib/overlight`，只对空目录或能识别的专用数据目录按需调整属主与权限。处理范围限于目录本身、`master.key` 和 `overlight.mv.db`，不递归遍历子目录，拒绝用符号链接或多重硬链接作为数据文件。目录权限为 `0700`，文件为 `0600`。入口通过 `setpriv` 清除附加组、切换到 `10001:10001` 并禁止重新提权，确认可写后用 `exec` 启动 Java。Java 是 PID 1，直接接收停机信号。若已预设好权限，也可直接指定 `--user 10001:10001`。容器通过 `--no-watch` 将重启交给 Docker。
 
-发布时，GitHub Actions 核对标签与项目版本，用通过测试的 JAR 构建镜像，并以 root 所属的空挂载验证权限初始化、Java 实际身份和管理页访问。该 JAR 作为 GitHub Release 附件，同一镜像推送到 GHCR 和华为云 SWR。两个仓库的正式版本清单摘要一致后，`latest` 同步到最高稳定版本。
+工作流只在推送 `vX.Y.Z` 格式的标签时触发，向 `main` 推送提交不运行构建。发布时，GitHub Actions 先核对标签与 `pom.xml` 的项目版本，不一致即失败；一致时运行完整测试，用通过测试的 JAR 构建镜像，并以 root 所属的空挂载验证权限初始化、Java 实际身份和管理页访问。该 JAR 作为 GitHub Release 附件，同一镜像推送到 GHCR 和华为云 SWR。两个仓库的正式版本清单摘要一致后，`latest` 同步到最高稳定版本。
 
 构建与部署见 [pom.xml](../pom.xml)、[Dockerfile](../Dockerfile)、[.github/workflows/release.yml](../.github/workflows/release.yml) 和 [README.md](../README.md)。
 

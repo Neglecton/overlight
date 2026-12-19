@@ -154,7 +154,7 @@ java -jar target/overlight.jar
 
 ## 自动发布
 
-[GitHub Actions](.github/workflows/release.yml) 在 `main` 收到提交时运行完整 Maven 测试、构建镜像并检查容器内的管理页。要发布正式版本，先更新 `pom.xml` 的项目版本，等 `main` 上的检查通过，再推送与该提交对应的 `v主版本.次版本.修订号` 标签。例如 `v1.0.1` 对应项目版本和镜像标签 `1.0.1`。
+[GitHub Actions](.github/workflows/release.yml) 只在推送 `v主版本.次版本.修订号` 格式的标签时运行，向 `main` 推送提交不会触发构建。例如 `v1.0.1` 对应项目版本和镜像标签 `1.0.1`。要发布正式版本，先把 `pom.xml` 的项目版本改成新版本并推送到 `main`，再在该提交上创建并推送同名的版本标签。工作流先核对标签与 `pom.xml` 的项目版本一致，不一致时直接失败，不构建也不发布；一致时运行完整 Maven 测试、构建镜像并检查容器内的管理页。
 
 标签触发的构建使用同一份 `target/overlight.jar` 生成 GitHub Release 附件与 Docker 镜像。正式发布成功后，工作流会从已发布的稳定版中选取版本号最高的一个，将 GHCR 和 SWR 的 `:latest` 指向该版本。若两个仓库中该版本的镜像清单摘要不同，工作流会在更新 `:latest` 前停止并报错。
 
