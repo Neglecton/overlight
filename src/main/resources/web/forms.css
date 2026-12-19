@@ -1,0 +1,133 @@
+/* 表单与反馈 */
+.stack, .field { display: flex; flex-direction: column; min-width: 0; }
+.stack { gap: 19px; }
+.stack.tight { gap: 10px; }
+.field { gap: 6px; }
+.field .note { margin-top: 3px; }
+.field label:not(.check), .label, legend { color: var(--ink); font-size: 14px; font-weight: 550; }
+.field > label span { margin-left: 5px; color: var(--muted); font-weight: 400; font-size: 12px; }
+input:not([type="checkbox"], [type="radio"]), textarea, select {
+  width: 100%; min-width: 0; min-height: 41px; padding: 9px 12px; line-height: 1.55; background: #fff;
+  border-radius: 9px; border: 1px solid #cad8dc; color: var(--ink); outline: none; transition: border-color .15s, box-shadow .15s;
+}
+input:not([type="checkbox"], [type="radio"]):focus, textarea:focus, select:focus {
+  border-color: #168b78; box-shadow: 0 0 0 3px #0b8a761c; outline: 1px solid transparent;
+}
+input::placeholder, textarea::placeholder { opacity: 1; color: #7b8c94; }
+input[type="password"]::-ms-reveal { display: none; }
+input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; margin: 3px 0 0; accent-color: var(--green); flex: none; cursor: pointer; }
+input:disabled, textarea:disabled, select:disabled { cursor: default; opacity: .75; }
+textarea { resize: vertical; max-height: 42vh; min-height: 70px; }
+select { cursor: pointer; }
+input[type="file"] { font-size: 13px; }
+input::file-selector-button { font: 550 13px/1.5 var(--font); padding: 4px 10px; margin-right: 10px; background: #e8f1f0; color: #26564b; border-radius: 5px; border: none; cursor: pointer; }
+input::file-selector-button:hover { background: var(--pale); }
+.secret { position: relative; }
+.secret input:not([type="checkbox"], [type="radio"]) { padding-right: 44px; }
+.secret .btn { position: absolute; top: 50%; right: 4px; transform: translateY(-50%); }
+fieldset { min-width: 0; border: 0; padding: 0; }
+legend { padding: 0; margin-bottom: 7px; }
+.check { display: flex; gap: 9px; align-items: flex-start; cursor: pointer; font-weight: 450; }
+.check .text-link { font-size: inherit; display: inline; text-decoration: underline; text-underline-offset: 3px; }
+.columns, .choices, .segment { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.columns.entrance { grid-template-columns: minmax(0, 1fr) minmax(108px, 29%); }
+.choices { gap: 11px; }
+.choices label { display: flex; gap: 10px; background: white; padding: 12px 14px; border-radius: 10px; border: 1px solid var(--border); cursor: pointer; }
+.choices label:hover { border-color: #91cbbd; }
+.choices label:has(:checked) { color: var(--green); border-color: #309c84; background: #f1fbf7; }
+.choices small { display: block; margin-top: 2px; font-size: 12px; }
+.segment { gap: 3px; background: #eff3f5; border-radius: 10px; padding: 4px; }
+.segment label { position: relative; text-align: center; padding: 7px; color: var(--muted); font-weight: 550; cursor: pointer; border-radius: 7px; }
+.segment label:has(:checked) { background: #fff; color: var(--green); box-shadow: 0 1px 3px #1424311c; }
+.segment input { position: absolute; opacity: 0; width: 1px; height: 1px; left: 50%; }
+.segment label:has(:focus-visible) { outline: 2px solid var(--green); outline-offset: 2px; }
+.note { font-size: 13px; color: #3e5d74; background: #f0f6fb; padding: 11px 14px; border-radius: 9px; line-height: 1.75; overflow-wrap: anywhere; white-space: pre-line; }
+.note.warn { color: #825115; background: #fff6df; }
+.note.good { color: #116748; background: #e7f8f0; }
+.note.danger { color: #a43031; background: #fff0ef; }
+.danger-text { color: var(--red); }
+
+/* 可叠加的原生模态窗口，滚动区域与底部按钮分离 */
+body.locked { overflow: hidden; }
+dialog {
+  margin: auto; padding: 0; width: min(610px, calc(100% - 32px)); max-width: none; max-height: none;
+  color: var(--text); background: var(--paper); border: none; border-radius: 19px; box-shadow: 0 25px 110px #16323f30, 0 4px 16px #132f3917;
+  overflow: hidden;
+}
+dialog[open] { animation: reveal .16s ease-out; }
+dialog::backdrop { background: #10293066; }
+dialog.compact { width: min(445px, calc(100% - 32px)); }
+.modal-form { --inset: 27px; display: flex; flex-direction: column; max-height: calc(100vh - 52px); max-height: calc(100dvh - 52px); }
+.modal-header, .modal-footer { flex: none; display: flex; align-items: center; gap: 10px; padding-inline: var(--inset); }
+.modal-header { justify-content: space-between; padding-block: 16px; border-bottom: 1px solid var(--line); }
+.modal-header h2 { display: flex; align-items: center; gap: 10px; font-size: 18px; }
+.modal-header h2 svg { color: var(--green); width: 21px; height: 21px; }
+.modal-header .btn { margin-right: -9px; }
+.modal-body { padding: 22px var(--inset) 25px; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scroll-padding-block: 20px; }
+.modal-footer { justify-content: flex-end; padding-block: 15px 17px; border-top: 1px solid var(--line); }
+.modal-footer .btn { min-width: 75px; }
+.modal-form > .note { flex: none; margin: 0 var(--inset) 16px; max-height: 22vh; overflow-y: auto; }
+.confirm-detail { font-size: 15px; line-height: 1.8; overflow-wrap: anywhere; white-space: pre-line; }
+.confirm-detail + .note { margin-top: 14px; }
+.btn.pick { display: flex; align-items: center; justify-content: flex-start; text-align: left; white-space: normal; padding: 16px; width: 100%; border-radius: 12px; gap: 14px; font-weight: 650; font-size: 15px; }
+.btn.pick + .btn.pick { margin-top: 12px; }
+.btn.pick > svg { margin-left: auto; }
+.btn.pick small { display: block; margin-top: 3px; }
+.steps { display: flex; width: 100%; list-style: none; padding: 0; gap: 12px; margin: 0 0 24px; }
+.steps li { display: flex; align-items: center; white-space: nowrap; gap: 9px; font-size: 13px; color: var(--muted); }
+.steps li:not(:last-child) { flex: 1; }
+.steps li:not(:last-child)::after { content: ''; margin-left: 3px; display: block; flex: 1; height: 1px; background: var(--line); }
+.steps li span { display: inline-grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; background: #edf1f4; }
+.steps li[aria-current], .steps .done { color: var(--green); font-weight: 600; }
+.steps li[aria-current] span { background: var(--green); color: white; }
+.steps .done span { background: var(--pale); }
+.steps .done::after { background: #a4dbcc; }
+.advanced { border: 1px solid var(--line); border-radius: 9px; padding: 10px 13px; }
+.advanced summary { cursor: pointer; color: var(--green); font-size: 13px; font-weight: 550; }
+.advanced .columns { margin: 13px 0 4px; }
+.review { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 13px 23px; margin: 0; border-radius: 10px; padding: 19px; background: var(--canvas); }
+.review dt { color: var(--muted); }
+.review dd { overflow-wrap: anywhere; font-weight: 550; color: var(--ink); }
+#cert-hint { overflow-wrap: anywhere; }
+
+/* 搜索和筛选控件在通用输入框样式之后收紧间距 */
+.filters .search input[type="search"] { padding-left: 38px; }
+.filters select { width: auto; }
+@media (max-width: 560px) {
+  dialog, dialog.compact { width: calc(100% - 20px); border-radius: 16px; }
+  .modal-form { --inset: 17px; max-height: calc(100vh - 24px); max-height: calc(100dvh - 24px); }
+  .modal-header { padding-block: 11px; }
+  .modal-header h2 { font-size: 17px; }
+  .modal-body { padding-block: 17px 20px; }
+  .modal-footer { gap: 7px; padding-block: 12px; }
+  .modal-footer .btn { font-size: 13px; min-width: 0; padding-inline: 12px; }
+  .stack { gap: 16px; }
+  .stack.tight { gap: 9px; }
+  .field > small, .note { font-size: 12px; }
+  .columns, .columns.entrance { grid-template-columns: minmax(0, 1fr); gap: 14px; }
+  .choices { gap: 8px; }
+  .choices label { gap: 7px; padding: 10px; }
+  .choices small { line-height: 1.5; }
+  .steps { gap: 6px; margin-bottom: 18px; }
+  .steps li { gap: 4px; font-size: 12px; }
+  .steps li span { width: 22px; height: 22px; }
+  .review { gap: 12px 17px; font-size: 13px; padding: 15px; }
+  #choose-cert .inline { gap: 5px; }
+  #choose-cert .btn.small { font-size: 12px; padding-inline: 8px; }
+  #test-target { padding-inline: 10px; font-size: 13px; }
+  .modal-body .field input:not([type="checkbox"], [type="radio"], [type="file"]), .modal-body textarea, .modal-body select { font-size: 15px; }
+}
+@media (max-width: 370px) {
+  .modal-form { --inset: 13px; }
+  .modal-footer .btn { padding-inline: 9px; }
+  .modal-footer .btn svg, #test-target svg { display: none; }
+  .steps li { flex-direction: column; flex: 1; }
+  .steps li:not(:last-child)::after { display: none; }
+  .choices label { padding: 9px 6px; gap: 5px; }
+  .btn.pick { padding: 12px; }
+}
+@media (max-height: 490px) {
+  .modal-form { max-height: calc(100vh - 12px); max-height: calc(100dvh - 12px); }
+  .modal-body { padding-block: 12px; }
+  .modal-header, .modal-footer { padding-block: 7px; }
+}

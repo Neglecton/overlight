@@ -1,0 +1,218 @@
+name: Verify and release
+
+on:
+  push:
+    branches: [main]
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+
+permissions: {}
+concurrency:
+  group: overlight-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  GHCR_IMAGE: ghcr.io/neglecton/overlight
+  SWR_IMAGE: swr.cn-east-3.myhuaweicloud.com/suhoan/overlight
+
+jobs:
+  verify:
+    if: >-
+      github.repository == 'Neglecton/overlight' && !github.event.deleted &&
+      (github.ref_type == 'branch' || github.event.created)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.tag.outputs.version }}
+      config: ${{ steps.archive.outputs.config }}
+      image: ${{ steps.image.outputs.artifact-id }}
+      jar: ${{ steps.jar.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: 校验标签与 POM 版本
+        id: tag
+        if: github.ref_type == 'tag'
+        run: |
+          python3 -I - <<'PY'
+          import os, re
+          import xml.etree.ElementTree as ET
+
+          version = ET.parse('pom.xml').getroot().findtext('{*}version', '').strip()
+          if not re.fullmatch(r'(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){2}', version):
+              raise SystemExit('POM 版本必须采用 X.Y.Z 格式。')
+          if os.environ['GITHUB_REF_NAME'] != f'v{version}':
+              raise SystemExit('Git 标签与 POM 版本不一致。')
+          with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:
+              output.write(f'version={version}\n')
+          PY
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '27'
+          overwrite-settings: false
+          cache: maven
+
+      - name: 验证并打包 JAR
+        run: mvn -B -ntp clean verify
+
+      - name: 构建 linux/amd64 镜像
+        run: docker build --platform linux/amd64 --provenance=false --sbom=false --tag overlight:ci .
+
+      - name: 检查非 root 身份与容器管理页
+        run: |
+          test "$(docker image inspect --format '{{.Os}}/{{.Architecture}} {{.Config.User}}' overlight:ci)" = 'linux/amd64 10001:10001'
+          container=$(docker run --detach --rm --log-driver none \
+            --cap-drop ALL --security-opt no-new-privileges \
+            --tmpfs /var/lib/overlight:rw,nosuid,nodev,mode=0700,uid=10001,gid=10001 \
+            --publish 127.0.0.1::8088 overlight:ci)
+          trap 'docker rm --force "$container" >/dev/null 2>&1 || true' EXIT
+          address=$(docker port "$container" 8088/tcp)
+          [[ "$address" =~ ^127\.0\.0\.1:[0-9]+$ ]]
+          for attempt in {1..30}; do
+            if curl --fail --silent --noproxy '*' --max-time 2 "http://$address/" | grep -F '<title>Overlight' >/dev/null; then
+              exit 0
+            fi
+            sleep 1
+          done
+          printf '::error::容器管理页未能在等待时间内打开。\n'
+          exit 1
+
+      - name: 保存镜像并计算配置摘要
+        id: archive
+        if: github.ref_type == 'tag'
+        run: |
+          tarball="$RUNNER_TEMP/overlight.tar"
+          docker image save --output "$tarball" overlight:ci
+          # 不同 Docker 存储后端的镜像 ID 可能指向清单或配置。
+          file=$(tar -xOf "$tarball" manifest.json | jq -er '.[0].Config')
+          hash=$(tar -xOf "$tarball" "$file" | sha256sum | cut -d' ' -f1)
+          printf 'config=sha256:%s\n' "$hash" >> "$GITHUB_OUTPUT"
+
+      - name: 保存供两个仓库共用的镜像
+        id: image
+        if: github.ref_type == 'tag'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: overlight-image-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/overlight.tar
+          compression-level: 1
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: 保存正式 JAR 供发布作业使用
+        id: jar
+        if: github.ref_type == 'tag'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: overlight-jar-${{ github.run_attempt }}
+          path: target/overlight.jar
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
+
+  ghcr:
+    if: github.ref_type == 'tag'
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      packages: write
+    steps:
+      - &download_image
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          artifact-ids: ${{ needs.verify.outputs.image }}
+          path: ${{ runner.temp }}/overlight
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: 发布至 GHCR 并核对摘要
+        env:
+          REF: ${{ env.GHCR_IMAGE }}:${{ needs.verify.outputs.version }}
+          CONFIG: ${{ needs.verify.outputs.config }}
+        run: &publish_image |
+          docker image load --input "$RUNNER_TEMP/overlight/overlight.tar"
+          docker image tag overlight:ci "$REF"
+          if manifest=$(docker buildx imagetools inspect --raw "$REF" 2>"$RUNNER_TEMP/inspect.err"); then
+            jq -e --arg digest "$CONFIG" '.config.digest == $digest' <<< "$manifest" >/dev/null || {
+              printf '::error::%s 已存在且镜像不同，未覆盖。\n' "$REF"
+              exit 1
+            }
+          else
+            if ! grep -Eiq 'not found|manifest unknown|name unknown|manifest_unknown|name_unknown|404' "$RUNNER_TEMP/inspect.err"; then
+              cat "$RUNNER_TEMP/inspect.err" >&2
+              exit 1
+            fi
+            docker image push --platform linux/amd64 "$REF"
+          fi
+          digest=$(docker buildx imagetools inspect --raw "$REF" | jq -er '.config.digest')
+          printf '%s %s\n' "$REF" "$digest"
+          test "$digest" = "$CONFIG"
+
+  swr:
+    if: github.ref_type == 'tag'
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: 登录前校验 SWR 仓库地址
+        env:
+          IMAGE: ${{ vars.DOCKER_IMAGE }}
+        run: test "$IMAGE" = "$SWR_IMAGE"
+      - *download_image
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: swr.cn-east-3.myhuaweicloud.com
+          username: ${{ secrets.DOCKER_USERNAME }}
+          password: ${{ secrets.DOCKER_PASSWORD }}
+      - name: 发布至华为云 SWR 并核对摘要
+        env:
+          REF: ${{ vars.DOCKER_IMAGE }}:${{ needs.verify.outputs.version }}
+          CONFIG: ${{ needs.verify.outputs.config }}
+        run: *publish_image
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: [verify, ghcr, swr]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          artifact-ids: ${{ needs.verify.outputs.jar }}
+          path: ${{ runner.temp }}/overlight
+      - name: 发布 GitHub Release 和单个胖 JAR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          jar="$RUNNER_TEMP/overlight/overlight.jar"
+          hash=$(sha256sum "$jar" | cut -d' ' -f1)
+          if ! gh release view "$GITHUB_REF_NAME" --json tagName >/dev/null 2>&1; then
+            gh release create "$GITHUB_REF_NAME" "$jar" --verify-tag --title "Overlight $VERSION" --notes-file - <<EOF
+          使用 JDK 27 运行 \`java -jar overlight.jar\`，根据终端提示打开管理页并设置管理员密码。
+
+          **Docker 镜像**（Linux x86-64）
+          - \`$GHCR_IMAGE:$VERSION\`
+          - \`$SWR_IMAGE:$VERSION\`
+
+          **overlight.jar SHA-256** \`$hash\`
+          EOF
+          fi
+          gh release view "$GITHUB_REF_NAME" --json assets,isDraft,url | jq -er --arg digest "sha256:$hash" '
+            select(.isDraft == false and (.assets | length) == 1 and .assets[0].name == "overlight.jar"
+              and .assets[0].digest == $digest) | .url'

@@ -1,0 +1,15 @@
+/target/
+/data/
+/.codegraph/
+/.zcode/
+/.idea/
+*.iml
+*.log
+hs_err_pid*
+replay_pid*
+*.hprof
+*.mv.db
+*.trace.db
+*.key
+*.p12
+*.pem

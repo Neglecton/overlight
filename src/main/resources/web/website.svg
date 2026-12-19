@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 234 168" fill="none">
+  <defs>
+    <linearGradient id="panel" x2=".8" y2="1"><stop stop-color="#ffffff"/><stop offset="1" stop-color="#ebfffc"/></linearGradient>
+    <linearGradient id="glass" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#4ed3ab"/><stop offset="1" stop-color="#119684"/></linearGradient>
+    <linearGradient id="ball" x2=".8" y2="1"><stop stop-color="#31c9ae"/><stop offset="1" stop-color="#088679"/></linearGradient>
+    <linearGradient id="pane" x2="0" y2="1"><stop stop-color="#bbf0df"/><stop offset="1" stop-color="#ebfaf4"/></linearGradient>
+  </defs>
+  <circle cx="145" cy="88" r="72" stroke="#a5dfce" stroke-dasharray="2 6"/>
+  <path d="M32 130c-15-4-21-13-14-21 16-22 84-54 146-61 46-5 67 3 62 18-5 12-20 25-47 36" stroke="#82ceb9" stroke-width="1.2" stroke-dasharray="4 5"/>
+  <ellipse cx="125" cy="141" rx="66" ry="7.5" fill="#7cbcac" opacity=".16"/>
+  <g transform="rotate(-8 120 85)">
+    <rect x="58" y="44" width="132" height="89" rx="12" fill="#5daf98" opacity=".2"/>
+    <rect x="55" y="40" width="132" height="89" rx="11" fill="#81c9b4" stroke="#5db49c" stroke-width="1.2"/>
+    <rect x="52" y="37" width="132" height="89" rx="11" fill="url(#panel)" stroke="#55bca3" stroke-width="1.5"/>
+    <path d="M52 55v-7c0-6.1 4.9-11 11-11h110c6 0 11 4.9 11 11v7Z" fill="url(#glass)"/>
+    <g fill="#ecfff7"><circle cx="64" cy="46" r="2.1"/><circle cx="72" cy="46" r="2.1"/><circle cx="80" cy="46" r="2.1"/></g>
+    <path d="M144 46h29" stroke="#abeddb" stroke-width="3.5" stroke-linecap="round"/>
+    <rect x="63" y="66" width="63" height="39" rx="5" fill="url(#pane)"/>
+    <path d="m63 98 22-21 27 28H69a6 6 0 0 1-6-6Z" fill="#77d5b8"/>
+    <path d="m86 105 24-19 16 12v2a5 5 0 0 1-5 5Z" fill="#30ae94"/>
+    <circle cx="109" cy="76" r="5" fill="#ffc768"/>
+    <path d="M138 70h28M138 81h20M65 114h43" stroke="#b1e3d7" stroke-width="4.5" stroke-linecap="round"/>
+  </g>
+  <circle cx="174" cy="109" r="31" fill="#448f7e" opacity=".18"/>
+  <circle cx="172" cy="105" r="30" fill="url(#ball)" stroke="#e8fff8" stroke-width="2.5"/>
+  <g transform="rotate(20 172 105)" stroke="#f0fff8" stroke-width="1.7">
+    <circle cx="172" cy="105" r="19"/><ellipse cx="172" cy="105" rx="8.6" ry="19"/><path d="M153 105h38m-35-10c10 3 22 3 32 0m-32 20c10-3 22-3 32 0"/>
+  </g>
+  <path d="M42 29c1.4 8 3.5 10 11.5 11.5C45.5 42 43.4 44 42 52c-1.5-8-3.5-10-11.5-11.5C38.5 39 40.5 37 42 29Z" fill="#ffb954"/>
+  <path d="M200 20v12m-6-6h12M69 139v10m-5-5h10" stroke="#63bfa3" stroke-width="2.2" stroke-linecap="round"/>
+  <circle cx="92" cy="25" r="3" fill="#a8decb"/><circle cx="211" cy="85" r="4" fill="#f7c267"/>
+</svg>
