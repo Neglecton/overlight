@@ -75,6 +75,12 @@ class RecoveryTest {
                     .put("bind", "127.0.0.1").put("port", port).put("target", "http://127.0.0.1:" + backend.getAddress().getPort()));
             String endpoint = "http://127.0.0.1:" + port + "/hello";
             assertEquals("ok", get(endpoint));
+            int jump;
+            try (var socket = new ServerSocket(0, 1, loopback)) { jump = socket.getLocalPort(); }
+            post("rules/save", new JsonObject().put("name", "跳转验证").put("protocol", "HTTP")
+                    .put("bind", "127.0.0.1").put("port", jump).put("action", "redirect")
+                    .put("redirectStatus", 301).put("target", "https://example.com/moved"));
+            assertRedirect(jump);
             long before = System.nanoTime();
             assertTrue(worker.destroyForcibly());
             worker.onExit().get(10, TimeUnit.SECONDS);
@@ -82,12 +88,18 @@ class RecoveryTest {
             assertNotEquals(worker.pid(), replacement.pid());
             worker = replacement;
             assertEquals("ok", get(endpoint));
+            assertRedirect(jump);
             System.out.printf("工作进程退出至代理恢复耗时 %d 毫秒%n", TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - before));
             cookie = csrf = null;
             post("login", credentials);
-            var rule = new JsonObject(get(admin + "api/state")).getJsonArray("rules").getJsonObject(0);
+            var rules = new JsonObject(get(admin + "api/state")).getJsonArray("rules");
+            var rule = rules.stream().map(item -> (JsonObject) item).filter(item -> "恢复验证".equals(item.getString("name")))
+                    .findFirst().orElseThrow();
             assertTrue(rule.getBoolean("running"));
-            assertEquals("恢复验证", rule.getString("name"));
+            var restored = rules.stream().map(item -> (JsonObject) item).filter(item -> "跳转验证".equals(item.getString("name")))
+                    .findFirst().orElseThrow();
+            assertTrue(restored.getBoolean("running"));
+            assertEquals("redirect", restored.getString("action"));
         } finally {
             backend.stop(0);
             supervisor.destroy();
@@ -99,8 +111,16 @@ class RecoveryTest {
         }
         assertFalse(worker.isAlive());
         try (var reopened = new com.suhoan.overlight.store.Store(directory.resolve("独立数据 1"))) {
-            assertEquals(1, reopened.list("rules").size());
+            assertEquals(2, reopened.list("rules").size());
         }
+    }
+
+    // JDK HttpClient 默认不跟随重定向，这里核对代理自己返回的状态和 Location。
+    private void assertRedirect(int port) throws Exception {
+        var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/hello")).timeout(Duration.ofSeconds(5)).build();
+        var result = http.send(request, HttpResponse.BodyHandlers.ofString());
+        assertEquals(301, result.statusCode(), result.body());
+        assertEquals("https://example.com/moved", result.headers().firstValue("Location").orElseThrow());
     }
 
     private ProcessHandle worker(Process supervisor) throws Exception {

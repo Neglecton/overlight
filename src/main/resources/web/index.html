@@ -144,8 +144,29 @@
       <div class="note" id="entry-hint"></div>
     </section>
     <section class="stack" data-step="1" hidden>
+      <fieldset class="field" data-kind="web">
+        <legend>目标类型</legend>
+        <div class="segment" aria-label="目标类型">
+          <label><input type="radio" name="action" value="forward" checked>转发到上游</label>
+          <label><input type="radio" name="action" value="redirect">重定向</label>
+        </div>
+      </fieldset>
+      <div class="columns" id="redirect-options" hidden>
+        <div class="field">
+          <label for="redirect-status">重定向状态码</label>
+          <select id="redirect-status" name="redirectStatus">
+            <option value="301">301 永久重定向</option>
+            <option value="302">302 临时重定向</option>
+          </select>
+          <small>301 会被浏览器长期缓存，之后取消跳转时，访问者可能仍被直接带走。临时跳转请用 302。</small>
+        </div>
+        <div class="field">
+          <label class="check"><input type="checkbox" name="redirectKeepPath">保留请求路径和查询参数</label>
+          <small>勾选后地址只填协议、主机和可选端口，访问 /a?b=1 会跳到 新地址/a?b=1。</small>
+        </div>
+      </div>
       <div class="field">
-        <label for="rule-target">目标地址</label>
+        <label for="rule-target" id="target-label">目标地址</label>
         <div class="inline">
           <input id="rule-target" name="target" required spellcheck="false" autocomplete="off" aria-describedby="target-hint">
           <button type="button" class="btn" id="test-target"><svg aria-hidden="true"><use href="./icons.svg#pulse"/></svg>测试目标</button>
@@ -165,7 +186,7 @@
           <button type="button" class="btn quiet small" id="refresh-cert"><svg aria-hidden="true"><use href="./icons.svg#refresh"/></svg>刷新证书</button>
         </div>
       </div>
-      <div class="field">
+      <div class="field" id="timeout-field">
         <label for="rule-timeout">超时时间（秒）</label>
         <input id="rule-timeout" name="timeout" type="number" min="1" max="86400" inputmode="numeric" value="60" required>
         <small>可填 1 至 86400 秒，不确定时保留默认值即可。</small>

@@ -1,6 +1,7 @@
 package com.suhoan.overlight.proxy;
 
 import io.vertx.core.Future;
+import io.vertx.core.Handler;
 import io.vertx.core.MultiMap;
 import io.vertx.core.Vertx;
 import io.vertx.core.buffer.Buffer;
@@ -36,11 +37,14 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Function;
 
 /** 每个监听地址只有一个服务器。管理线程构建并替换快照，请求线程不访问数据库。 */
 final class WebListener {
     static final String CHALLENGE_PREFIX = "/.well-known/acme-challenge/";
+    // 重定向不读取请求正文。超过这个长度的上传直接断开，不为它继续占用连接。
+    private static final long DISCARD_LIMIT = 1024 * 1024;
     record Challenge(String host, String path) {}
     record Certificate(TlsMaterial material, KeyManagerFactory keys) {
         static Certificate load(Vertx vertx, TlsMaterial material) {
@@ -73,23 +77,24 @@ final class WebListener {
         }
     }
 
-    private record Route(String path, HttpProxy proxy) {}
+    // 转发规则持有反向代理，重定向规则持有直接写回响应的处理器。
+    private record Route(String path, Handler<HttpServerRequest> handler) {}
     record Table(Map<String, List<Route>> hosts, Map<Challenge, String> challenges, Keys keys) {
-        private HttpProxy match(String domain, String path) {
+        private Handler<HttpServerRequest> match(String domain, String path) {
             var routes = hosts.get(domain);
             if (routes != null) {
                 for (Route route : routes) {
-                    if (path.startsWith(route.path)) return route.proxy;
+                    if (path.startsWith(route.path)) return route.handler;
                 }
             }
             return null;
         }
 
-        HttpProxy lookup(String host, String path) {
-            HttpProxy proxy = match(host, path);
-            if (proxy == null) proxy = match(wildcard(host), path);
-            if (proxy == null) proxy = match("", path);
-            return proxy;
+        Handler<HttpServerRequest> lookup(String host, String path) {
+            Handler<HttpServerRequest> handler = match(host, path);
+            if (handler == null) handler = match(wildcard(host), path);
+            if (handler == null) handler = match("", path);
+            return handler;
         }
     }
 
@@ -115,19 +120,26 @@ final class WebListener {
                 keys.put(rule.domain(), cert.keys);
                 if (first == null) first = cert.keys;
             }
-            var target = rule.target();
-            long timeout = rule.timeout() * 1000L;
-            HttpProxy proxy = HttpProxy.reverseProxy(new ProxyOptions().setSupportWebSocket(true), client)
-                    .origin(context -> {
-                        forwardHeaders(context);
-                        var pending = client.request(new RequestOptions().setHost(target.host()).setPort(target.port())
-                                .setSsl(target.ssl()).setFollowRedirects(false).setConnectTimeout(Math.min(10000, timeout))
-                                .setIdleTimeout(timeout));
-                        if (!context.isWebSocket()) return pending;
-                        // 升级请求不会调用 end。握手失败由代理响应处理，升级后断连由双向管道处理。
-                        return pending.map(request -> request.exceptionHandler(ignored -> {}));
-                    }).addInterceptor(RESPONSE, true);
-            hosts.computeIfAbsent(rule.domain(), ignored -> new ArrayList<>()).add(new Route(rule.path(), proxy));
+            Handler<HttpServerRequest> handler;
+            if (rule.redirecting()) {
+                // 不连接上游。参数已在管理线程校验并规范化。
+                handler = request -> redirect(request, rule.redirect());
+            } else {
+                var target = rule.target();
+                long timeout = rule.timeout() * 1000L;
+                HttpProxy proxy = HttpProxy.reverseProxy(new ProxyOptions().setSupportWebSocket(true), client)
+                        .origin(context -> {
+                            forwardHeaders(context);
+                            var pending = client.request(new RequestOptions().setHost(target.host()).setPort(target.port())
+                                    .setSsl(target.ssl()).setFollowRedirects(false).setConnectTimeout(Math.min(10000, timeout))
+                                    .setIdleTimeout(timeout));
+                            if (!context.isWebSocket()) return pending;
+                            // 升级请求不会调用 end。握手失败由代理响应处理，升级后断连由双向管道处理。
+                            return pending.map(request -> request.exceptionHandler(ignored -> {}));
+                        }).addInterceptor(RESPONSE, true);
+                handler = proxy::handle;
+            }
+            hosts.computeIfAbsent(rule.domain(), ignored -> new ArrayList<>()).add(new Route(rule.path(), handler));
         }
         hosts.replaceAll((host, routes) -> routes.stream().sorted(Comparator.comparingInt((Route r) -> r.path.length())
                 .reversed()).toList());
@@ -186,7 +198,7 @@ final class WebListener {
         return server.shutdown(drain);
     }
 
-    private static String wildcard(String host) {
+    static String wildcard(String host) {
         int dot = host.indexOf('.');
         return dot > 0 ? "*" + host.substring(dot) : "*";
     }
@@ -234,13 +246,51 @@ final class WebListener {
                 return;
             }
         }
-        HttpProxy proxy = snapshot.lookup(host, path);
-        if (proxy == null) reject(request, 404);
-        else proxy.handle(request);
+        Handler<HttpServerRequest> handler = snapshot.lookup(host, path);
+        if (handler == null) reject(request, 404);
+        else handler.handle(request);
     }
 
     private static void reject(HttpServerRequest request, int status) {
         request.response().setStatusCode(status).putHeader("Connection", "close").end();
+    }
+
+    // Location 已规范化为纯 ASCII。事件循环只拼接请求路径并写回，不访问上游。
+    private static void redirect(HttpServerRequest request, Rule.Redirect redirect) {
+        String location = redirect.location();
+        if (redirect.keepPath()) {
+            String uri = request.uri();
+            // 拼进响应头的请求目标只能是可打印的 ASCII，正常的客户端都已百分号编码。
+            if (!uri.chars().allMatch(c -> c >= 0x21 && c < 0x7f)) {
+                reject(request, 400);
+                return;
+            }
+            location += uri;
+        }
+        var response = request.response().setStatusCode(redirect.status()).putHeader("Location", location);
+        String length = request.getHeader("content-length");
+        if (request.getHeader("transfer-encoding") != null || length != null && !length.strip().equals("0")) {
+            // 没读完的请求体会被当作同一连接上的下一个请求，也不为它缓存整个正文。
+            response.putHeader("Connection", "close");
+            closeAfterBody(request, response.end());
+            return;
+        }
+        response.end();
+    }
+
+    // Vert.x 只依据请求的 Connection 头决定是否关闭，响应里的 Connection: close 需要自行关闭连接。
+    // 关闭前先丢弃剩余正文：对端仍在发送时直接关闭会触发 TCP 重置，访问者会丢失这条响应。
+    private static void closeAfterBody(HttpServerRequest request, Future<Void> sent) {
+        if (request.isEnded()) {
+            sent.onComplete(ignored -> request.connection().close());
+            return;
+        }
+        var discarded = new AtomicLong();
+        request.handler(buffer -> {
+            if (discarded.addAndGet(buffer.length()) > DISCARD_LIMIT) request.connection().close();
+        });
+        request.endHandler(ignored -> sent.onComplete(done -> request.connection().close()));
+        request.resume();
     }
 
     private static void stripConnectionHeaders(MultiMap headers, boolean upgrade) {

@@ -10,7 +10,7 @@ function task(web) {
   art.alt = '';
   const node = el('button', `task ${web ? 'website' : 'forwarding'}`,
     el('strong', '', web ? '发布网站' : '转发端口'),
-    el('span', 'task-description', web ? '用域名访问本地网站或应用' : '转发 TCP 或 UDP 流量到目标服务'),
+    el('span', 'task-description', web ? '用域名访问网站、应用，或跳转到新地址' : '转发 TCP 或 UDP 流量到目标服务'),
     el('span', 'task-link', '开始配置', icon('arrow')), art);
   node.type = 'button';
   node.addEventListener('click', () => editRule(web));
@@ -48,8 +48,11 @@ function dashboardRules(rules) {
   const rows = el('div', 'preview-rows');
   for (const rule of rules.slice(0, 5)) {
     const web = ['HTTP', 'HTTPS'].includes(rule.protocol);
+    const redirect = rule.action === 'redirect';
     const row = el('button', 'preview-rule', el('span', `tile ${web ? 'mint' : 'blue'}`, icon(web ? 'globe' : 'arrows')),
-      el('span', 'preview-meta', el('strong', '', rule.name), el('small', '', `${rule.protocol} · ${ruleAddress(rule)} → ${rule.target}`)), ruleStatus(rule));
+      el('span', 'preview-meta', el('strong', '', rule.name), el('small', '', redirect ?
+        `${rule.protocol} · ${ruleAddress(rule)} ${rule.redirectStatus} 跳转 ${rule.target}` :
+        `${rule.protocol} · ${ruleAddress(rule)} → ${rule.target}`)), ruleStatus(rule));
     row.type = 'button';
     row.title = `编辑规则 ${rule.name}`;
     row.addEventListener('click', () => editRule(web, rule));

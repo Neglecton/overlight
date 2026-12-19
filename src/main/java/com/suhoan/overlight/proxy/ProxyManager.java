@@ -6,6 +6,7 @@ import io.vertx.core.json.JsonObject;
 import com.suhoan.overlight.CertificateHooks;
 import com.suhoan.overlight.TlsMaterial;
 import com.suhoan.overlight.proxy.Rule.Binding;
+import com.suhoan.overlight.proxy.Rule.Target;
 import com.suhoan.overlight.proxy.WebListener.Certificate;
 import com.suhoan.overlight.proxy.WebListener.Challenge;
 import com.suhoan.overlight.store.Store;
@@ -33,7 +34,8 @@ import java.util.function.Consumer;
 public final class ProxyManager implements AutoCloseable, CertificateHooks {
     private static final String RULES = "rules";
     private static final Set<String> FIELDS = Set.of("id", "name", "protocol", "bind", "port", "domain", "path",
-            "target", "certId", "enabled", "timeout");
+            "target", "certId", "enabled", "timeout", "action", "redirectStatus", "redirectKeepPath");
+    private static final List<String> TARGET_KIND = List.of("action", "redirectStatus", "redirectKeepPath");
     private final Vertx vertx;
     private final Store store;
     private final Consumer<String> log;
@@ -105,7 +107,7 @@ public final class ProxyManager implements AutoCloseable, CertificateHooks {
         if (!specified.isEmpty() && previous == null) throw new IllegalArgumentException("规则不存在，请刷新后重试。");
         Rule rule;
         try {
-            rule = Rule.parse(id, json);
+            rule = Rule.parse(id, inherit(json, previous));
         } catch (IllegalArgumentException invalid) {
             // 损坏配置也可以直接停用，只更改已有记录的启用状态。
             if (previous == null || previous.getString("error").isEmpty() || !Boolean.FALSE.equals(json.getValue("enabled"))) throw invalid;
@@ -129,6 +131,16 @@ public final class ProxyManager implements AutoCloseable, CertificateHooks {
         entries.remove(id);
     }
 
+    // 旧版页面不携带目标类型的字段。请求里没有时沿用已保存的值，显式提交才会修改。
+    private static JsonObject inherit(JsonObject json, JsonObject previous) {
+        if (previous == null) return json;
+        var merged = json.copy();
+        for (String key : TARGET_KIND) {
+            if (!merged.containsKey(key) && previous.containsKey(key)) merged.put(key, previous.getValue(key));
+        }
+        return merged;
+    }
+
     private static JsonObject status(JsonObject json, boolean running, String error) {
         return json.put("running", running).put("error", error);
     }
@@ -136,6 +148,12 @@ public final class ProxyManager implements AutoCloseable, CertificateHooks {
     /** 测试不打开监听端口，也不要求目标已经能正确处理某个 HTTP 路径。 */
     public void test(JsonObject json) {
         String protocol = Rule.protocol(json);
+        if (Rule.redirecting(json)) {
+            // 重定向不由本机发起连接。只探测完整地址的主机，本站路径仅校验格式。
+            Target origin = Rule.Redirect.parse(json).origin();
+            if (origin != null) probe(origin, Math.min(10, Rule.timeout(json, protocol)) * 1000);
+            return;
+        }
         var target = Rule.Target.parse(protocol, Rule.text(json, "target", ""));
         if (protocol.equals("UDP")) {
             // UDP 没有握手，解析成功仅代表地址可用，界面单独说明验证范围。
@@ -144,7 +162,10 @@ public final class ProxyManager implements AutoCloseable, CertificateHooks {
             }
             return;
         }
-        int timeout = Math.min(10, Rule.timeout(json, protocol)) * 1000;
+        probe(target, Math.min(10, Rule.timeout(json, protocol)) * 1000);
+    }
+
+    private static void probe(Target target, int timeout) {
         try (var socket = new Socket(Proxy.NO_PROXY)) {
             socket.connect(new InetSocketAddress(target.host(), target.port()), timeout);
             if (target.ssl()) {

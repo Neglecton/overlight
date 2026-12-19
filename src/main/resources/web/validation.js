@@ -43,8 +43,18 @@ export function adminDomain(value) {
   } catch { return ''; }
 }
 
-export function validTarget(target, web) {
+// redirect 为 true 时校验重定向地址：保留路径只填协议和主机，否则可以带路径，或填本站路径。
+export function validTarget(target, web, redirect = false, keepPath = false) {
   if (web) {
+    if (redirect && !keepPath) {
+      if (target.length > 2048 || /[\s\\]/.test(target)) return false;
+      if (target.startsWith('/')) return !target.startsWith('//');
+      if (!/^https?:\/\/[^\s/?#@\\]+(?=[/?#]|$)/i.test(target)) return false;
+      try {
+        const url = new URL(target);
+        return Boolean(url.hostname) && url.port !== '0' && !url.username && !url.password;
+      } catch { return false; }
+    }
     if (!/^https?:\/\/[^\s/?#@\\]+\/?$/i.test(target)) return false;
     try {
       const url = new URL(target);
